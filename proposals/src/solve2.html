@@ -1,0 +1,46 @@
+<!doctype html><body><script src="horse.js"></script><script>
+window.__ready=false;
+window.solveAll=function(o){
+  const {N,NZ,K,th1,th2,S,HH,R,D,mu,c0,coh,tol,z0,z1,ph0,cyc,rb,far}=o; const NP=N, h=2*R/N;
+  const cs=[],sn=[],tn=[]; for(let k=0;k<K;k++){const th=(th1+(th2-th1)*k/(K-1))*Math.PI/180;cs.push(Math.cos(th));sn.push(Math.sin(th));tn.push(Math.tan(th));}
+  const t1=tn[0],t2=tn[K-1]; const SS=3; const cv=new OffscreenCanvas(NP*SS,NZ*SS),g=cv.getContext('2d',{willReadFrequently:true});
+  const hz=S*HH/NZ;
+  const F=[],W=[]; for(let k=0;k<K;k++){ g.fillStyle='#fff';g.fillRect(0,0,NP*SS,NZ*SS); g.save(); g.translate(NP*SS/2,NZ*SS); const px=NP*SS/(2*R); g.scale(px*S*cs[k],-NZ*SS/HH); g.fillStyle='#000'; drawHorse(g,ph0+cyc*(tn[k]-t1)/(t2-t1)); g.restore();
+    const d=g.getImageData(0,0,NP*SS,NZ*SS).data; const f=new Uint8Array(NP*NZ); for(let z=0;z<NZ;z++)for(let v=0;v<NP;v++){let s=0;for(let a=0;a<SS;a++)for(let b=0;b<SS;b++)s+=d[((z*SS+a)*NP*SS+v*SS+b)*4]; f[z*NP+v]=s<255*SS*SS/2?1:0;} F.push(f);
+    // chamfer distance (world units on the wall) -> cost weight
+    const dx=h/cs[k],dz=hz,dd=Math.hypot(dx,dz),q=new Float32Array(NP*NZ).fill(9); for(let i=0;i<q.length;i++)if(f[i])q[i]=0;
+    for(let z=0;z<NZ;z++)for(let v=0;v<NP;v++){const i=z*NP+v;let m=q[i];if(v)m=Math.min(m,q[i-1]+dx);if(z){m=Math.min(m,q[i-NP]+dz);if(v)m=Math.min(m,q[i-NP-1]+dd);if(v<NP-1)m=Math.min(m,q[i-NP+1]+dd);}q[i]=m;}
+    for(let z=NZ-1;z>=0;z--)for(let v=NP-1;v>=0;v--){const i=z*NP+v;let m=q[i];if(v<NP-1)m=Math.min(m,q[i+1]+dx);if(z<NZ-1){m=Math.min(m,q[i+NP]+dz);if(v)m=Math.min(m,q[i+NP-1]+dd);if(v<NP-1)m=Math.min(m,q[i+NP+1]+dd);}q[i]=m;}
+    for(let i=0;i<q.length;i++)q[i]=f[i]?0:(o.near||.55)+far*Math.min(1,q[i]/.30); W.push(q); }
+  const xs=new Float64Array(N); for(let i=0;i<N;i++)xs[i]=-R+(i+.5)*h;
+  const vol=new Uint8Array(N*N*(z1-z0)); let prev=null; const stat={need:0,left:0,fd:0,picks:0};
+  const w=Math.max(0,Math.round(rb-.5)); // half window in bins
+  const disc=[]; const rr=Math.ceil(rb); for(let j=-rr;j<=rr;j++)for(let i=-rr;i<=rr;i++) if(i*i+j*j<=rb*rb+.01) disc.push([i,j]);
+  for(let z=z0;z<z1;z++){
+    let need=0; const dark=new Uint8Array(K*NP),wt=new Float32Array(K*NP); for(let k=0;k<K;k++)for(let v=0;v<NP;v++){const d=F[k][z*NP+v];dark[k*NP+v]=d;need+=d;wt[k*NP+v]=W[k][z*NP+v];}
+    const occ=new Uint8Array(N*N),ctr=new Uint8Array(N*N);
+    if(need){
+      const gain=new Float32Array(N*N),cost=new Float32Array(N*N),cnt=new Uint16Array(K*NP);
+      const bin=(x,y,k)=>Math.round((x*cs[k]-y*sn[k]+R)/h-.5);
+      for(let j=0;j<N;j++)for(let i=0;i<N;i++){const n=j*N+i,x=xs[i],y=xs[j]; if(x*x+y*y>(R-rb*h)*(R-rb*h)||y>D-.05-rb*h){cost[n]=1e9;continue;} let a=0,c=0; for(let k=0;k<K;k++){const b=bin(x,y,k); for(let q=b-w;q<=b+w;q++){if(q<0||q>=NP)continue; const id=k*NP+q; if(dark[id])a++;else c+=wt[id];}} gain[n]=a;cost[n]=c;}
+      let left=need;
+      const dl=new Float32Array(4*w+3),dg=new Float32Array(4*w+3);
+      // apply status flips of bins [b-w,b+w] to all cells whose window sees them
+      const flip=(x,y,sg)=>{ for(let k=0;k<K;k++){const b=bin(x,y,k); dl.fill(0);dg.fill(0);let any=false; for(let q=b-w;q<=b+w;q++){if(q<0||q>=NP)continue;const id=k*NP+q; let ch=false; if(sg>0){ch=cnt[id]++===0;}else{ch=--cnt[id]===0;} if(!ch)continue; any=true; const d=dark[id]; if(d)left-=sg; for(let e=q-w;e<=q+w;e++){const m=e-(b-2*w); if(d)dg[m]-=sg;else dl[m]-=sg*wt[id];} }
+          if(!any)continue; const p0=-R+(b-2*w)*h,p1=-R+(b+2*w+1)*h; for(let j=0;j<N;j++){const ys=xs[j]*sn[k]; let i0=Math.max(0,Math.ceil(((p0+ys)/cs[k]+R)/h-.5-1e-6)),i1=Math.min(N-1,Math.floor(((p1+ys)/cs[k]+R)/h-.5+1e-6)); for(let i=i0;i<=i1;i++){const m=bin(xs[i],xs[j],k)-(b-2*w); if(m>=0&&m<=4*w){const n=j*N+i;gain[n]+=dg[m];cost[n]+=dl[m];}} } } };
+      const add=n=>{ctr[n]=1;flip(xs[n%N],xs[(n/N)|0],1);},rem=n=>{ctr[n]=0;flip(xs[n%N],xs[(n/N)|0],-1);};
+      const greedy=()=>{let guard=0;while(left>need*tol&&guard++<3000){let best=-1,bs=-1;for(let n=0;n<N*N;n++){const a=gain[n];if(a<=.5||ctr[n])continue;let c=cost[n];if(c>1e8)continue;if(c<0)c=0;if(prev&&prev[n])c*=coh;const s=a/(c+c0);if(s>bs){bs=s;best=n;}}if(best<0)break;if(gain[best]*mu<cost[best])break;add(best);stat.picks++;}};
+      greedy();
+      for(let it=0;it<o.refine;it++){const L=[];for(let n=0;n<N*N;n++)if(ctr[n]){const x=xs[n%N],y=xs[(n/N)|0];let u=0,v=0;for(let k=0;k<K;k++){const b=bin(x,y,k);for(let q=b-w;q<=b+w;q++){if(q<0||q>=NP)continue;const id=k*NP+q;if(cnt[id]===1){if(dark[id])u++;else v+=wt[id];}}}if(v>.5)L.push([u/(v+c0),n]);}
+        L.sort((a,b)=>a[0]-b[0]);const m=Math.floor(L.length*.33);for(let q=0;q<m;q++)rem(L[q][1]);greedy();}
+      for(let n=0;n<N*N;n++)if(!ctr[n]&&cost[n]<=.02)ctr[n]=2;
+      for(let n=0;n<N*N;n++)if(ctr[n]){const i=n%N,j=(n/N)|0;for(const[a,b]of disc){const x=i+a,y=j+b;if(x>=0&&x<N&&y>=0&&y<N)occ[y*N+x]=1;}}
+      let fd=0;for(let i=0;i<K*NP;i++)if(!dark[i]&&cnt[i])fd++;stat.need+=need;stat.left+=left;stat.fd+=fd;
+    }
+    vol.set(occ,(z-z0)*N*N); prev=ctr;
+  }
+  let s='';const B=new Uint8Array(Math.ceil(vol.length/8));for(let i=0;i<vol.length;i++)if(vol[i])B[i>>3]|=1<<(i&7);
+  for(let i=0;i<B.length;i+=8192)s+=String.fromCharCode.apply(null,B.subarray(i,i+8192)); return {b64:btoa(s),stat};
+};
+window.__ready=true;
+</script>
